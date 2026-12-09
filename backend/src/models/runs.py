@@ -26,6 +26,23 @@ def retrieve(conn, run_id, lock=False):
     return conn.execute(statement, (run_id,)).fetchone()
 
 
+def latest_succeeded_in_lineage(conn, lineage_id, exclude_run_id=None):
+    """Most recent succeeded run for a dataset lineage (any version).
+
+    Used to anchor a new dataset version's analysis to the established profile
+    set and its accepted per-microzone conclusions.
+    """
+    return conn.execute(
+        """SELECT r.* FROM runs r
+           JOIN datasets d ON d.id = r.dataset_id
+           WHERE d.lineage_id = %s AND r.state = 'succeeded' AND r.report IS NOT NULL
+             AND (%s IS NULL OR r.id <> %s)
+           ORDER BY r.finished_at DESC NULLS LAST, r.created_at DESC
+           LIMIT 1""",
+        (lineage_id, exclude_run_id, exclude_run_id),
+    ).fetchone()
+
+
 def latest(conn, state, limit, offset):
     if state is None:
         query = f"SELECT {SUMMARY} FROM runs"

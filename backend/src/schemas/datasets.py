@@ -18,8 +18,16 @@ class DatasetItem(BaseModel):
     name: str
     checksum: str
     row_count: int
+    version: int = 1
+    lineage_id: UUID | None = None
     created_at: datetime
 
 
 class DatasetDetail(DatasetItem):
     preview: list[dict[str, Any]]
+
+
+class DatasetVersionList(BaseModel):
+    name: str
+    lineage_id: UUID
+    versions: list[DatasetItem]

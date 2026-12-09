@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, Query
 from src.cache import client
 from src.config import settings
 from src.database import migrate, pool
-from src.domain import contract, decision
+from src.domain import contract, decision, review as manual_review
 from src.enums import Role
 from src.errors import configure_errors
 from src.middleware import limit_body, request_context
@@ -59,7 +59,15 @@ def workflow():
         "resource": f"/api/{contract.RESOURCE}", "sample_file": contract.SAMPLE_FILE,
         "observation": contract.Observation.model_json_schema(),
         "parameters": contract.Parameters.model_json_schema(),
-        "handoff_rule": decision.RULE, "handoff_route": "/api/runs/{run_id}/release/sign-removal-rework",
+        "handoff_rule": decision.RULE,
+        "manual_review_rule": {
+            "queue_field": "review",
+            "verdicts": [verdict.value for verdict in manual_review.MicroVerdict],
+            "requirement": "Every algorithm-flagged microzone must have a manual verdict before approve/release.",
+            "queue_route": "/api/runs/{run_id}/micro-reviews",
+            "bulk_route": "/api/runs/{run_id}/micro-reviews",
+        },
+        "handoff_route": "/api/runs/{run_id}/release/sign-removal-rework",
     }
 
 

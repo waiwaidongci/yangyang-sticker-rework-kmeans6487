@@ -14,7 +14,8 @@
 │   │   ├── worker.py          后台进程入口，领取并执行队列中的计算任务
 │   │   ├── domain/            公益导视贴纸残胶复擦分组的输入约束、算法和样本生成逻辑
 │   │   │   ├── contract.py    定义观测字段、取值范围和计算参数
-│   │   │   ├── algorithm.py   实现K-means 聚类
+│   │   │   ├── algorithm.py   实现K-means 聚类与冻结锚点增量画像
+│   │   │   ├── review.py      微区人工确认队列与批量复核的纯逻辑
 │   │   │   └── fixture.py     生成演示用的合成观测数据
 │   │   ├── models/            读写 PostgreSQL 中的用户、数据集、任务和审计记录
 │   │   ├── routes/            提供登录、数据集导入、任务查询和结果审核接口
@@ -51,10 +52,13 @@ curl --fail http://127.0.0.1:18310/api/workflow
 1. 分析员在 08:30 从 `POST /api/auth/login` 获得令牌。
 2. 值班员通过 `GET /api/wayfinding-adhesive-coupons` 定位 `qixi-wayfinding-rework-Q23.csv`。自有批次通过 `POST /api/wayfinding-adhesive-coupons` 以名称和 JSON 行导入。
 3. 通过 `POST /api/runs` 提交 `dataset_id` 及可选 `parameters`。重复请求复用 `Idempotency-Key`。
-4. 运行从 `queued` 进入 `running`，最终保存 `succeeded` 或 `failed`。使用 `GET /api/runs/{id}` 获取结果。该结果的 `handoff.review_ids` 列出待复核项。
-5. 审核员检查 K-means 聚类 指标 `holdout_silhouette`。门槛为 ≥ 0.46，低质量输出只能拒绝。
-6. 审核员向 `PUT /api/runs/{id}/review` 写入 `approve` 或 `reject` 及说明。
-7. 下游从 `GET /api/runs/{id}/release` 取带输入 SHA-256 的发布清单，并从同前缀的 `release.csv` 获取观测级或特征级交付。
+4. 运行从 `queued` 进入 `running`，最终保存 `succeeded` 或 `failed`。使用 `GET /api/runs/{id}` 获取结果。该结果的 `handoff.review_ids` 列出待人工确认的微区；`diagnostics.profile_model` 保存本次画像的冻结质心与距离门槛。
+5. 同一批补板后以**相同名称**重新导入完整行集：相同内容返回原批次 ID，追加了板的内容生成同一 `lineage_id` 下的新版本（`version` 递增、新 `dataset_id`），旧版本及其运行、发布原样保留。新运行自动以本 lineage 最近一次成功运行的冻结画像为锚点评分，既有微区的画像与复核结论逐 ID 沿用，不会因补入干净板或重残胶板而整体重拟合漂移；新出现的极端读数按原门槛全部进入人工确认队列。
+6. 审核员检查 K-means 聚类指标 `holdout_silhouette`（描述冻结画像本身的留出质量，门槛 ≥ 0.46，低质量输出只能拒绝），并通过 `GET /api/runs/{id}/micro-reviews` 查看队列。
+7. 审核员用 `PUT /api/runs/{id}/micro-reviews` 批量写入每个待确认微区的 `confirmed`（确认残胶、进复擦）或 `cleared`（排除）。请求体为 `{"decisions":[{"id":"qx-micro-013","verdict":"confirmed","note":"…"}]}`，也接受 `reviews`/`items` 键、`{id: verdict}` 映射以及 `confirm`/`clear` 等别名；重复提交按 `(run_id, micro_id)`  upsert，不新增结果，240 个微区的批量复核为毫秒级。也可用 `PUT /api/runs/{id}/micro-reviews/{micro_id}` 逐条处理。
+8. 全部 `review=true` 微区都有人工结论后，审核员才能向 `PUT /api/runs/{id}/review` 写入 `approve` 或 `reject` 及说明；仍有未复核异常时，批准与发布均返回 `409 manual_confirmation_required` / `manual_review_pending`，异常未经复核不会自动发布。
+9. 下游从 `GET /api/runs/{id}/release` 取带输入 SHA-256 与版本号的发布清单，并从同前缀的 `release.csv` 获取观测级或特征级交付。发布清单是运行报告的不可变快照；源数据更新产生新版本后，旧 `run_id` 的发布仍可访问且记录数、SHA 不变。
+10. 提交运行时携带 `Idempotency-Key` 可复用同一请求；不带该头时，服务按 `(分析员, dataset_id, 参数)` 派生内容键，重跑同一批同样复用既有运行，不新增结果。
 
 登录请求样例
 
@@ -64,7 +68,7 @@ curl --fail http://127.0.0.1:18310/api/auth/login \
   -d '{"username":"analyst","password":"Local-sticker-2026!"}'
 ```
 
-后续请求需提供 `Authorization: Bearer <access_token>`。读接口使用 `limit`、`offset` 分页。数据名称在同一工程内唯一，重复上传相同内容返回同一批次 ID。
+后续请求需提供 `Authorization: Bearer <access_token>`。读接口使用 `limit`、`offset` 分页。数据名称在同一工程内唯一；重复上传相同内容返回同一批次 ID，同名但行集变化（如补入板）则生成同一 lineage 的新批次版本，可用 `GET /api/wayfinding-adhesive-coupons/{dataset_id}/versions` 查看版本链。
 
 ## 容量约束交接
 
@@ -74,6 +78,8 @@ curl --fail http://127.0.0.1:18310/api/auth/login \
 撤展班用面积网格、散点计数和棉布拖滞读数快速检查可重复使用导视板。JSON 样本名为 `qixi-wayfinding-rework-Q23.csv`，包含 9 张板各 20 个微区。分析员跑完残胶画像后由品控员审批，复擦工位按板号和位置领单。
 
 每列用拟合样本标准差缩放，K-means 以平方欧氏距离求质心。固定种子按 ID 划出五分之一留出样本，指标为留出分配的平均轮廓系数。记录最邻近与次邻近距离比，最邻近距离超过拟合分位数门槛或距离比达到 0.80 时转人工确认。重复板位或不足指定聚类数量的不同观测值会使作业失败。
+
+画像一旦在既有 180 个微区上拟合并随运行报告保存（`diagnostics.profile_model` 含缩放参数、有序质心与距离门槛），同 lineage 的补板重跑就以该冻结画像为锚点评分：旧 ID 的画像、距离与复核判断逐字沿用，新增微区只按旧门槛判定是否转人工。这样补三块干净板不会扰动既有结论，补三块重残胶板时 60 个异常微区会全部落入人工队列而不是被全局重拟合吞并进旧画像。算法标记只是候选；每个 `review=true` 的微区必须经 `/api/runs/{id}/micro-reviews` 写入人工结论，运行才能批准、发布，240 个微区的批量复核要求在 5 秒内完成。
 
 `capacity` 计一次复擦或人工确认的微区额度。候选包含边界测点和有明显残留的微区。依次排序为已分得名额的画像数、板面数、是否需人工复看、覆盖读数，尽量让多个代表工况和板面进入本次工单。复擦后仍由值班员复测板面。
 

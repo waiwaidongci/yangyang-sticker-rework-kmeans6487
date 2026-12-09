@@ -7,6 +7,7 @@ from src.domain.contract import RESOURCE
 from src.enums import Verdict
 from src.errors import Problem
 from src.models import reviews, runs
+from src.services import micro_reviews
 
 
 def publication(run_id):
@@ -15,13 +16,26 @@ def publication(run_id):
         if run is None:
             raise Problem(404, "run_missing", "Run was not found.")
         review = reviews.retrieve(conn, run_id)
-    if review is None or review["verdict"] != Verdict.APPROVE:
-        raise Problem(409, "release_not_approved", "Publication requires reviewer approval.")
+        if review is None or review["verdict"] != Verdict.APPROVE:
+            raise Problem(409, "release_not_approved", "Publication requires reviewer approval.")
+        # Defense in depth: a run-level approval can only be created once the
+        # flagged microzones are confirmed, but the release snapshot is checked
+        # here too so no path can publish unreviewed anomalies.
+        pending = micro_reviews.pending_ids(conn, run)
+        if pending:
+            raise Problem(
+                409, "manual_review_pending",
+                f"{len(pending)} flagged microzones have no manual confirmation.",
+                details={"pending_ids": pending},
+            )
     return {
         "release_id": run_id,
         "resource": RESOURCE,
         "dataset_id": run["dataset_id"],
         "dataset_sha256": run["report"]["dataset_sha256"],
+        "dataset_version": run["report"].get("dataset_version", 1),
+        "lineage_id": run["report"].get("lineage_id"),
+        "analysis_mode": run["report"].get("analysis_mode", "baseline"),
         "handoff": run["report"]["handoff"],
         "artifact": run["report"]["artifact"],
         "review": review,
@@ -51,5 +65,6 @@ def allocation(run_id, capacity):
         "capacity": capacity,
         "release_id": released["release_id"],
         "dataset_sha256": released["dataset_sha256"],
+        "dataset_version": released.get("dataset_version", 1),
         "action": released["handoff"]["action"],
     }

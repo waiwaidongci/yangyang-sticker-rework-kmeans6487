@@ -24,10 +24,12 @@ def ingest(data, actor_id):
     rows, checksum = prepare(data)
     with pool.connection() as conn:
         item, created = datasets.insert(conn, data.name, checksum, rows, actor_id)
-        if item["checksum"] != checksum:
-            raise Problem(409, "dataset_name_conflict", "That name already identifies different observations.")
         if created:
-            audit.record(conn, actor_id, "dataset.ingested", item["id"], {"rows": len(rows), "checksum": checksum})
+            audit.record(
+                conn, actor_id, "dataset.ingested", item["id"],
+                {"rows": len(rows), "checksum": checksum, "version": item["version"],
+                 "lineage_id": str(item["lineage_id"])},
+            )
     return item
 
 
@@ -42,3 +44,12 @@ def detail(dataset_id):
 def list_batches(limit, offset):
     with pool.connection() as conn:
         return datasets.latest(conn, limit, offset)
+
+
+def list_versions(dataset_id):
+    with pool.connection() as conn:
+        record = datasets.retrieve(conn, dataset_id)
+        if record is None:
+            raise Problem(404, "dataset_missing", "Observation batch was not found.")
+        items = datasets.lineage(conn, record["lineage_id"])
+    return {"name": record["name"], "lineage_id": record["lineage_id"], "versions": items}

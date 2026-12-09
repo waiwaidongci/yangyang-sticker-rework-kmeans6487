@@ -8,7 +8,7 @@ from src.domain.contract import RESOURCE
 from src.enums import Role
 from src.errors import Problem
 from src.security import current_user, require
-from src.schemas.datasets import DatasetDetail, DatasetInput, DatasetItem
+from src.schemas.datasets import DatasetDetail, DatasetInput, DatasetItem, DatasetVersionList
 from src.services import datasets
 
 
@@ -34,3 +34,8 @@ def ingest(data: DatasetInput, user=Depends(require(Role.ANALYST))):
 @router.get("/{dataset_id}", response_model=DatasetDetail)
 def inspect(dataset_id: UUID, _user=Depends(current_user)):
     return datasets.detail(dataset_id)
+
+
+@router.get("/{dataset_id}/versions", response_model=DatasetVersionList)
+def versions(dataset_id: UUID, _user=Depends(current_user)):
+    return datasets.list_versions(dataset_id)

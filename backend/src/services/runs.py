@@ -1,10 +1,29 @@
+import hashlib
+import json
+
 from src.cache import wake_worker
 from src.database import pool
 from src.errors import Problem
 from src.models import audit, datasets, runs
 
 
+def deterministic_key(actor_id, dataset_id, parameters) -> str:
+    """Content-derived idempotency key for an unkeyed re-run of one batch.
+
+    Re-submitting the same dataset with the same parameters as the same
+    analyst therefore reuses the existing run instead of adding a result.
+    """
+    canonical = json.dumps(
+        parameters.model_dump() if hasattr(parameters, "model_dump") else dict(parameters),
+        sort_keys=True, separators=(",", ":"),
+    )
+    digest = hashlib.sha256(f"{actor_id}|{dataset_id}|{canonical}".encode()).hexdigest()
+    return f"auto-{digest[:48]}"
+
+
 def submit(data, actor_id, key):
+    if not key:
+        key = deterministic_key(actor_id, data.dataset_id, data.parameters)
     with pool.connection() as conn:
         if datasets.retrieve(conn, data.dataset_id) is None:
             raise Problem(404, "dataset_missing", "Observation batch was not found.")
